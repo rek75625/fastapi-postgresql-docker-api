@@ -35,8 +35,13 @@ Base.metadata.create_all(bind=engine)
 
 # Creation of SessionLocal class to manage database sessions
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-db = SessionLocal()
 
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 # pydantic model for student data validation
 class StudentCreateModel(BaseModel):
@@ -49,11 +54,16 @@ class StudentCreateModel(BaseModel):
     
     @field_validator("name")
     @classmethod
-    def nameChecker(cls,value):
-        if not value.replace(" ","").isalpha():
-            raise ValueError("Name must be contain alphabets and spaces only")
+    def nameChecker(cls, value):
+    # Add this check for optional fields 👇
+        if value is None:
+            return value
         
+        if not value.replace(" ", "").isalpha():
+            raise ValueError("Name must contain alphabets and spaces only")
+    
         return value.title()
+
     
 # pydantic model for student data validation
 class StudentUpdateModel(BaseModel):
@@ -66,8 +76,14 @@ class StudentUpdateModel(BaseModel):
     
     @field_validator("name")
     @classmethod
-    def nameChecker(cls,value):
-        if not value.replace(" ","").isalpha():
-            raise ValueError("Name must be contain alphabets and spaces only")
+    def nameChecker(cls, value):
+    # Add this check for optional fields 👇
+        if value is None:
+            return value
         
+        if not value.replace(" ", "").isalpha():
+            raise ValueError("Name must contain alphabets and spaces only")
+    
         return value.title()
+    
+

@@ -1,7 +1,9 @@
 import json
-from fastapi import FastAPI, HTTPException, Path, Query
-from model import StudentUpdate, Students
+from fastapi import FastAPI, HTTPException, Path, Body, Depends, Query
+from db import StudentDB, get_db
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from model import StudentCreate, StudentUpDate, StudentsResponse
 
 app = FastAPI()
 
@@ -17,7 +19,113 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# # Robust Helper Function with error trapping
+
+# To get a one student by ID, we can use the following endpoint:
+@app.get("/students/{std_id}",response_model=StudentsResponse)
+def get_student_by_id(std_id: str = Path(..., description="ID of the student to retrieve"), db: Session = Depends(get_db)):
+    student = db.query(StudentDB).filter(StudentDB.id == std_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail=f"Student with id: {std_id} not found")
+    return student
+
+@app.post("/createStudent", status_code=201, response_model=StudentsResponse)
+def create_student(student: StudentCreate, db: Session = Depends(get_db)):
+    existing_student = db.query(StudentDB).filter(StudentDB.id == student.id).first()
+    if existing_student:
+        raise HTTPException(status_code=400, detail=f"Student with id: {student.id} already exists")
+    
+    new_student = StudentDB(**student.model_dump(exclude={"grade"}))
+    db.add(new_student)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"This email: {student.email} already exists or has been used by another student")
+    db.refresh(new_student)
+    return new_student
+
+
+#
+@app.put("/updateStudent/{std_id}", response_model=StudentsResponse)
+def update_student(
+    std_id: str = Path(..., description="ID of the student to update"), 
+    # Remove = None so FastAPI enforces a mandatory request body
+    student_update: StudentUpDate = Body(...), 
+    db: Session = Depends(get_db)
+):
+    student = db.query(StudentDB).filter(StudentDB.id == std_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail=f"Student with id: {std_id} not found")
+    
+    # Safely convert to dictionary 
+    update_data = student_update.model_dump(exclude_unset=True)
+    
+    for attr, value in update_data.items():
+        setattr(student, attr, value)
+        
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        # Generic message safely covers all unique constraint or foreign key violations
+        raise HTTPException(
+            status_code=400, 
+            detail="Update failed. A unique constraint was violated (e.g., duplicate email or identifier)."
+        )
+        
+    db.refresh(student)
+    return student
+
+
+# Delete student by ID
+@app.delete("/deleteStudent/{std_id}")
+def delete_student(std_id: str = Path(..., description="ID of the student to delete"), db: Session = Depends(get_db)):
+    student = db.query(StudentDB).filter(StudentDB.id == std_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail=f"Student with id: {std_id} not found")
+    db.delete(student)
+    db.commit()
+    return {"detail": f"Student with id: {std_id} deleted successfully"}
+
+
+# SORTED_FILTERATIONS = ["name", "age", "marks"]
+# # Standardized to "desc" to match common query patterns
+# SORTED_ORDERS = ["asc", "desc"]
+
+@app.get("/students")
+def filterStudents(
+    course: str | None = Query(None, description="Show enrolled students only",openapi_examples={"default": {"summary": "Example Course Name", "value": "Python"}}), 
+    sortedBy: str | None = Query(None, description="Field to sort students by", openapi_examples={"default": {"summary": "Example sorted by marks, age, or name", "value": "marks"}}), 
+    orderBy: str | None = Query("asc", description="Order direction: asc or desc", openapi_examples={"default": {"summary": "Example ordered by asc or desc", "value": "desc"}}), 
+    page: int = Query(1, ge=1, description="Paginations of records", openapi_examples={"default": {"summary": "Paginations in num of records", "value": "1"}}), 
+    limit: int = Query(2, ge=1,le=100, description="Number of records to retrieve", openapi_examples={"default": {"summary": "Number of records to retrieve", "value": "10"}}), 
+    db: Session = Depends(get_db)
+):
+    query = db.query(StudentDB)
+    
+    if course:
+        query = query.filter(StudentDB.course.ilike(f"%{course}%"))
+    
+    if sortedBy:
+        if not hasattr(StudentDB, sortedBy):
+            raise HTTPException(status_code=400, detail=f"Invalid sorting field '{sortedBy}'")
+        order_column = getattr(StudentDB, sortedBy)
+        if orderBy == "desc":
+            order_column = order_column.desc()
+        else:
+            order_column = order_column.asc()
+        query = query.order_by(order_column)
+    
+    total_students = query.count()
+    students = query.offset((page - 1) * limit).limit(limit).all()
+    
+    return {
+        "page": page,
+        "limit": limit,
+        "total_students": total_students,
+        "students": students
+    }
+
 # def loadData():
 #     try:
 #         with open("students.json", "r") as file:
